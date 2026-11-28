@@ -1,12 +1,13 @@
 /**
  * Shipping fee calculation rules for Saaral Cosmetics:
- * - Flat shipping rate: ₹60 (when applicable)
- * - Free shipping for Tamil Nadu: orders >= ₹499
- * - Free shipping for Rest of India: orders >= ₹999
+ * - Tamil Nadu shipping rate: ₹40 (free for orders >= ₹499)
+ * - Rest of India shipping rate: ₹80 (free for orders >= ₹999)
  * - Promo code with discount_type "free_shipping": ₹0 regardless of total
  */
 
-export const FLAT_SHIPPING_FEE = 60;
+export const TN_SHIPPING_FEE = 40;
+export const NATIONAL_SHIPPING_FEE = 80;
+export const FLAT_SHIPPING_FEE = NATIONAL_SHIPPING_FEE;
 export const TN_FREE_SHIPPING_THRESHOLD = 499;
 export const NATIONAL_FREE_SHIPPING_THRESHOLD = 999;
 
@@ -173,6 +174,14 @@ export function getFreeShippingThreshold(state?: string | null, pincode?: string
 }
 
 /**
+ * Gets the base shipping fee for a given destination state and/or pincode.
+ * @returns 40 for Tamil Nadu, 80 for all other states / unspecified
+ */
+export function getShippingFee(state?: string | null, pincode?: string | null): number {
+  return isTamilNadu(state, pincode) ? TN_SHIPPING_FEE : NATIONAL_SHIPPING_FEE;
+}
+
+/**
  * Calculates shipping charge based on purchase amount (subtotal), destination state,
  * optional free-shipping promo, and optional pincode.
  *
@@ -180,7 +189,7 @@ export function getFreeShippingThreshold(state?: string | null, pincode?: string
  * @param state Destination Indian state
  * @param isFreeShippingPromo Whether a free_shipping promo code was validated
  * @param pincode Destination 6-digit Indian PIN code (optional)
- * @returns 0 (free shipping) or ₹60
+ * @returns 0 (free shipping), ₹40 (Tamil Nadu), or ₹80 (Rest of India)
  */
 export function calculateShippingCharge(
   subtotal: number,
@@ -192,5 +201,5 @@ export function calculateShippingCharge(
     return 0;
   }
   const threshold = getFreeShippingThreshold(state, pincode);
-  return subtotal >= threshold ? 0 : FLAT_SHIPPING_FEE;
+  return subtotal >= threshold ? 0 : getShippingFee(state, pincode);
 }
