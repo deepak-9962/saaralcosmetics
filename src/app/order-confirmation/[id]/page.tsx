@@ -6,6 +6,7 @@ import ConfettiTrigger from "@/components/order/ConfettiTrigger";
 import FadeIn from "@/components/layout/FadeIn";
 import { getOrderById, normalizeOrder } from "@/lib/supabase/data";
 import { getSupabaseServiceClient } from "@/lib/supabase/server";
+import { reconcileOrderPayment } from "@/lib/razorpayReconcile";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -42,6 +43,16 @@ export default async function OrderConfirmationPage({ params }: Props) {
       if (dbError) throw dbError;
       if (data) {
         order = normalizeOrder(data);
+        if (order.payment_status !== "paid" && order.razorpay_order_id) {
+          const reconciled = await reconcileOrderPayment(order.id);
+          if (reconciled.reconciled) {
+            order = {
+              ...order,
+              payment_status: reconciled.paymentStatus as typeof order.payment_status,
+              razorpay_payment_id: reconciled.razorpayPaymentId ?? order.razorpay_payment_id,
+            };
+          }
+        }
       } else {
         order = await getOrderById(id);
       }

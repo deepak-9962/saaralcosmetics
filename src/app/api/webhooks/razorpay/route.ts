@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getSupabaseServiceClient } from "@/lib/supabase/server";
-import { recordPromoRedemption } from "@/lib/promoEngine";
+import { markOrderPaid } from "@/lib/razorpayReconcile";
 
 /**
  * Constant-time string comparison preventing timing attacks.
@@ -74,73 +74,29 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ status: "order_not_found" });
       }
 
-      // ── Atomic Payment & Inventory Processing via PostgreSQL RPC ──
-      const { data: rpcResult, error: rpcError } = await (supabase as any).rpc(
-        "process_order_payment",
-        {
-          p_order_id: order.id,
-          p_razorpay_payment_id: razorpayPaymentId || null,
-          p_order_status: "new",
-        }
-      );
-
-      if (!rpcError && rpcResult) {
-        if (rpcResult.status === "already_processed") {
-          console.log(`[razorpay-webhook] Order ${order.id} is already paid. Idempotent return 200.`);
-          return NextResponse.json({ status: "already_processed", orderId: order.id });
-        }
-        if (!rpcResult.success && rpcResult.error === "insufficient_stock") {
-          console.warn(`[razorpay-webhook] Oversell prevented for order ${order.id}: ${rpcResult.product_name} stock exhausted.`);
-          return NextResponse.json({ status: "stock_exhausted", orderId: order.id, error: rpcResult.error });
-        }
-        if (order.promo_code_snapshot) {
-          await recordPromoRedemption(supabase, {
-            orderId: order.id,
-            promoCode: order.promo_code_snapshot,
-            userId: order.user_id,
-            discountAmount: Number(order.discount_amount) || 0,
-          }).catch((err) => console.warn("[razorpay-webhook] promo redemption failed:", err));
-        }
-
-        console.log(`[razorpay-webhook] Order ${order.id} marked as paid and inventory decremented atomically.`);
-        return NextResponse.json({ status: "success", orderId: order.id });
-      }
-
-      // ── Fallback for environments where RPC is not yet applied ──
       if (order.payment_status === "paid") {
+        console.log(`[razorpay-webhook] Order ${order.id} is already paid. Idempotent return 200.`);
         return NextResponse.json({ status: "already_processed", orderId: order.id });
       }
 
-      const { error: updateError } = await (supabase as any)
-        .from("orders")
-        .update({
-          payment_status: "paid",
-          razorpay_payment_id: razorpayPaymentId || null,
-          order_status: "new",
-        })
-        .eq("id", order.id)
-        .eq("payment_status", "pending");
+      const result = await markOrderPaid(
+        supabase,
+        order,
+        razorpayPaymentId || null,
+        razorpayOrderId
+      );
 
-      if (updateError) {
-        console.error(`[razorpay-webhook] Failed to update order ${order.id}:`, updateError);
+      if (!result.ok && result.status === "insufficient_stock") {
+        console.warn(`[razorpay-webhook] Oversell prevented for order ${order.id}: ${result.error}`);
+        return NextResponse.json({ status: "stock_exhausted", orderId: order.id, error: result.error });
+      }
+
+      if (!result.ok) {
         return NextResponse.json({ error: "Failed to update order status" }, { status: 500 });
       }
 
-      if (order.promo_code_snapshot) {
-        try {
-          await recordPromoRedemption(supabase, {
-            orderId: order.id,
-            promoCode: order.promo_code_snapshot,
-            userId: order.user_id,
-            discountAmount: Number(order.discount_amount) || 0,
-          });
-        } catch (promoErr) {
-          console.warn("[razorpay-webhook] Could not record promo redemption:", promoErr);
-        }
-      }
-
-      console.log(`[razorpay-webhook] Order ${order.id} marked as paid successfully.`);
-      return NextResponse.json({ status: "success", orderId: order.id });
+      console.log(`[razorpay-webhook] Order ${order.id} marked as paid (${result.status}).`);
+      return NextResponse.json({ status: result.status === "already_processed" ? "already_processed" : "success", orderId: order.id });
     }
 
     // ── Handle Payment Failed ──────────────────────────────────────

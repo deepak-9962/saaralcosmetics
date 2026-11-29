@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
-import { recordPromoRedemption } from "@/lib/promoEngine";
+import { markOrderPaid } from "@/lib/razorpayReconcile";
 
 // UUID v4 regex
 const UUID_REGEX =
@@ -98,7 +98,7 @@ export async function POST(request: Request) {
 
     const { data: order, error: fetchError } = await supabase
       .from("orders")
-      .select("id, payment_status, razorpay_order_id")
+      .select("id, payment_status, razorpay_order_id, promo_code_snapshot, discount_amount, user_id")
       .eq("id", orderId)
       .maybeSingle();
 
@@ -153,97 +153,30 @@ export async function POST(request: Request) {
       );
     }
 
-    // ── 9. Atomic Payment & Inventory Processing via PostgreSQL RPC ──
-    const { data: rpcResult, error: rpcError } = await (supabase as any).rpc(
-      "process_order_payment",
-      {
-        p_order_id: orderId,
-        p_razorpay_payment_id: razorpay_payment_id,
-        p_order_status: "new",
-      }
+    // ── 9. Atomic Payment & Inventory Processing ────────────────────────────
+    const result = await markOrderPaid(
+      supabase,
+      order,
+      razorpay_payment_id,
+      razorpay_order_id
     );
 
-    if (!rpcError && rpcResult) {
-      if (rpcResult.status === "already_processed") {
-        return NextResponse.json(
-          { success: true, status: "already_processed" },
-          { headers: { "X-RateLimit-Remaining": String(remaining) } }
-        );
-      }
-      if (!rpcResult.success && rpcResult.error === "insufficient_stock") {
-        return NextResponse.json(
-          { error: `Insufficient stock for ${rpcResult.product_name}. Our support team will process a refund.` },
-          { status: 409 }
-        );
-      }
-      // Record Promo Redemption Audit Trail
-      try {
-        const { data: orderDetails } = await supabase
-          .from("orders")
-          .select("id, promo_code_snapshot, discount_amount, user_id")
-          .eq("id", orderId)
-          .maybeSingle();
-
-        if (orderDetails?.promo_code_snapshot && Number(orderDetails.discount_amount) > 0) {
-          await recordPromoRedemption(supabase, {
-            orderId: orderDetails.id,
-            promoCode: orderDetails.promo_code_snapshot,
-            userId: orderDetails.user_id,
-            discountAmount: Number(orderDetails.discount_amount),
-          });
-        }
-      } catch (promoErr) {
-        console.warn("[verify-payment] promo redemption record failed:", promoErr);
-      }
-
+    if (!result.ok && result.status === "insufficient_stock") {
       return NextResponse.json(
-        { success: true },
-        { headers: { "X-RateLimit-Remaining": String(remaining) } }
+        { error: `${result.error} Our support team will process a refund.` },
+        { status: 409 }
       );
     }
 
-    // ── Fallback for environments where RPC is not yet applied ──
-    const { error: updateError } = await supabase
-      .from("orders")
-      .update({
-        payment_status: "paid",
-        razorpay_payment_id,
-        razorpay_order_id,
-        order_status: "new",
-      })
-      .eq("id", orderId)
-      .eq("payment_status", "pending");
-
-    if (updateError) {
-      console.error("[verify-payment] DB update error:", updateError.message);
+    if (!result.ok) {
       return NextResponse.json(
         { error: "Failed to record payment. Contact support." },
         { status: 500 }
       );
     }
 
-    // Record Promo Redemption Audit Trail (Fallback)
-    try {
-      const { data: orderDetails } = await supabase
-        .from("orders")
-        .select("id, promo_code_snapshot, discount_amount, user_id")
-        .eq("id", orderId)
-        .maybeSingle();
-
-      if (orderDetails?.promo_code_snapshot && Number(orderDetails.discount_amount) > 0) {
-        await recordPromoRedemption(supabase, {
-          orderId: orderDetails.id,
-          promoCode: orderDetails.promo_code_snapshot,
-          userId: orderDetails.user_id,
-          discountAmount: Number(orderDetails.discount_amount),
-        });
-      }
-    } catch (promoErr) {
-      console.warn("[verify-payment] promo redemption record failed:", promoErr);
-    }
-
     return NextResponse.json(
-      { success: true },
+      { success: true, status: result.status },
       { headers: { "X-RateLimit-Remaining": String(remaining) } }
     );
   } catch (error) {

@@ -37,3 +37,33 @@ export function generateOrderNumber(): string {
     .padStart(4, "0");
   return `SC-${year}${random}`;
 }
+
+/**
+ * Ensures an ISO/Postgres timestamp string without an explicit timezone offset
+ * is treated as UTC rather than local browser time.
+ */
+export function ensureUtcIso(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return trimmed;
+  const iso = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)) {
+    return iso;
+  }
+  return `${iso}Z`;
+}
+
+/** Formats a timestamp in India Standard Time (Asia/Kolkata). */
+export function formatDateTimeIST(value: string | Date): string {
+  const date = typeof value === "string" ? new Date(ensureUtcIso(value)) : value;
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+}

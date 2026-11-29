@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import toast from "react-hot-toast";
 import Link from "next/link";
 import { listOrders, updateOrderStatus, updateOrderNotes, updateOrderPaymentStatus, subscribeToOrders } from "@/lib/supabase/data";
-import { formatPrice } from "@/lib/utils";
+import { formatDateTimeIST, formatPrice } from "@/lib/utils";
 import type { Order, OrderStatus } from "@/lib/types";
 
 const tabs = ["All", "Paid", "Pending", "New", "Processing", "Shipped", "Delivered", "Cancelled"];
@@ -198,6 +198,9 @@ export default function AdminOrdersPage() {
     setEditingNotes(false);
     setNotesValue(order.notes ?? "");
     detailPanelRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    if (order.payment_status === "pending" && order.razorpay_order_id) {
+      void handleSyncRazorpayPayment(order.id, true);
+    }
   }
 
   async function handleUpdateStatus(nextStatus: OrderStatus) {
@@ -244,6 +247,34 @@ export default function AdminOrdersPage() {
       setError(notesError instanceof Error ? notesError.message : "Failed to update order notes.");
     } finally {
       setIsUpdating(false);
+    }
+  }
+
+  async function handleSyncRazorpayPayment(orderId: string, silent = false) {
+    if (!silent) setIsUpdating(true);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/reconcile-payment`, { method: "POST" });
+      const data = await res.json();
+      if (data?.reconciled && data.paymentStatus === "paid") {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  payment_status: "paid",
+                  razorpay_payment_id: data.razorpayPaymentId ?? o.razorpay_payment_id,
+                }
+              : o
+          )
+        );
+        toast.success("Synced with Razorpay: Payment confirmed!");
+      } else if (!silent) {
+        toast("Razorpay reports payment is still pending/not captured yet.");
+      }
+    } catch {
+      if (!silent) toast.error("Failed to check Razorpay payment status.");
+    } finally {
+      if (!silent) setIsUpdating(false);
     }
   }
 
@@ -659,7 +690,7 @@ export default function AdminOrdersPage() {
                   {selectedOrder.order_number}
                 </h4>
                 <p className="font-body text-[14px] leading-[1.6] text-on-surface-variant mt-1">
-                  {new Date(selectedOrder.created_at).toLocaleString("en-IN")}
+                  {formatDateTimeIST(selectedOrder.created_at)}
                 </p>
               </div>
               <span className="inline-flex items-center px-3 py-2 rounded-lg bg-primary-container text-on-primary-container font-body text-[11px] leading-[1.0] tracking-[0.1em] font-medium uppercase">
@@ -848,17 +879,30 @@ export default function AdminOrdersPage() {
                 Status Actions
               </h5>
               {renderStatusActions(selectedOrder)}
-              {/* Payment status override for COD */}
+              {/* Payment status actions */}
               {selectedOrder.payment_status !== "paid" && (
-                <button
-                  type="button"
-                  onClick={() => handleUpdatePaymentStatus("paid")}
-                  disabled={isUpdating}
-                  className="px-4 py-2 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 font-body text-[14px] leading-[1.4] disabled:opacity-50 flex items-center gap-2"
-                >
-                  <span className="material-symbols-outlined text-[16px]">payments</span>
-                  Mark as Paid (COD)
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {selectedOrder.razorpay_order_id && (
+                    <button
+                      type="button"
+                      onClick={() => handleSyncRazorpayPayment(selectedOrder.id)}
+                      disabled={isUpdating}
+                      className="px-4 py-2 rounded-lg bg-primary-container/60 border border-primary/30 text-on-primary-container font-body text-[14px] leading-[1.4] disabled:opacity-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">sync</span>
+                      Sync Razorpay Status
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleUpdatePaymentStatus("paid")}
+                    disabled={isUpdating}
+                    className="px-4 py-2 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 font-body text-[14px] leading-[1.4] disabled:opacity-50 flex items-center gap-2 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">payments</span>
+                    Mark as Paid (COD)
+                  </button>
+                </div>
               )}
             </section>
 

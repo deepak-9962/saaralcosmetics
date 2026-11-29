@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { generateOrderNumber, generateSlug } from "@/lib/utils";
+import { ensureUtcIso, generateOrderNumber, generateSlug } from "@/lib/utils";
 import { MOCK_PRODUCTS } from "@/lib/products";
 import type {
   CartItem,
@@ -180,8 +180,8 @@ export function normalizeOrder(row: OrderRow): Order {
     promo_code_snapshot: (row as any).promo_code_snapshot ?? null,
     discount_type_snapshot: (row as any).discount_type_snapshot ?? null,
     discount_amount: (row as any).discount_amount ?? 0,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
+    created_at: ensureUtcIso(row.created_at ?? ""),
+    updated_at: ensureUtcIso(row.updated_at ?? ""),
   };
 }
 
@@ -193,8 +193,8 @@ function normalizeCustomer(row: CustomerRow): Customer {
     email: row.email,
     order_count: row.order_count,
     total_spent: row.total_spent,
-    first_seen_at: row.first_seen_at,
-    last_seen_at: row.last_seen_at,
+    first_seen_at: ensureUtcIso(row.first_seen_at),
+    last_seen_at: ensureUtcIso(row.last_seen_at),
   };
 }
 

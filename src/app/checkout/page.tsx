@@ -415,21 +415,57 @@ export default function CheckoutPage() {
             setIsSubmitting(true);
             setSubmitError("Verifying payment...");
 
-            // 5. Send transaction details for cryptographic verification
-            const verificationResponse = await fetch("/api/verify-payment", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                orderId: order.id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_signature: response.razorpay_signature,
-              }),
-            });
+            // 5. Send transaction details for cryptographic verification (with retry for mobile/UPI network blips)
+            let verified = false;
+            let lastErrorMsg = "Payment signature verification failed.";
 
-            if (!verificationResponse.ok) {
-              const errorData = await verificationResponse.json();
-              throw new Error(errorData.error || "Payment signature verification failed.");
+            for (let attempt = 0; attempt < 3; attempt++) {
+              try {
+                const verificationResponse = await fetch("/api/verify-payment", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    orderId: order.id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_signature: response.razorpay_signature,
+                  }),
+                });
+
+                if (verificationResponse.ok) {
+                  verified = true;
+                  break;
+                }
+
+                const errorData = await verificationResponse.json().catch(() => ({}));
+                lastErrorMsg = errorData.error || lastErrorMsg;
+
+                // Only retry on 5xx server/gateway errors
+                if (verificationResponse.status < 500) {
+                  break;
+                }
+              } catch (netErr) {
+                lastErrorMsg = netErr instanceof Error ? netErr.message : lastErrorMsg;
+              }
+
+              if (attempt < 2) {
+                await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+              }
+            }
+
+            // Fallback: query Razorpay directly via reconcile endpoint if verify-payment failed
+            if (!verified) {
+              const reconcileRes = await fetch(`/api/orders/${order.id}/reconcile-payment`, {
+                method: "POST",
+              }).catch(() => null);
+              const reconcileData = reconcileRes ? await reconcileRes.json().catch(() => null) : null;
+              if (reconcileData?.paymentStatus === "paid") {
+                verified = true;
+              }
+            }
+
+            if (!verified) {
+              throw new Error(lastErrorMsg);
             }
 
             clearCart();
