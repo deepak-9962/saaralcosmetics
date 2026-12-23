@@ -58,7 +58,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     "code", "discount_type", "discount_value", "max_discount_cap",
     "min_order_value", "usage_limit_total", "usage_limit_per_user",
     "applies_to", "applies_to_id", "applies_to_ids", "starts_at", "expires_at",
-    "is_active", "show_in_banner", "description",
+    "is_active", "show_in_banner", "exclude_discounted_items", "description",
   ] as const;
 
   const patch: Record<string, unknown> = {};
@@ -82,12 +82,28 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     patch.applies_to_id = firstId && UUID_REGEX.test(firstId) ? firstId : null;
   }
 
-  const { data, error } = await (supabase as any)
+  let { data, error } = await (supabase as any)
     .from("promo_codes")
     .update(patch)
     .eq("id", id)
     .select("*")
     .single();
+
+  if (
+    error &&
+    (error.code === "42703" || error.code === "PGRST204") &&
+    String(error.message || "").includes("exclude_discounted_items")
+  ) {
+    const { exclude_discounted_items: _omitted, ...legacyPatch } = patch;
+    const retry = await (supabase as any)
+      .from("promo_codes")
+      .update(legacyPatch)
+      .eq("id", id)
+      .select("*")
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) {
     if (error.code === "23505") {

@@ -156,6 +156,9 @@ export default function PromoCodeForm({ initialData }: PromoCodeFormProps) {
   const [expiresAt, setExpiresAt] = useState(toDateInputValue(initialData?.expires_at));
   const [isActive, setIsActive] = useState(initialData?.is_active ?? true);
   const [showInBanner, setShowInBanner] = useState(initialData?.show_in_banner ?? false);
+  const [excludeDiscountedItems, setExcludeDiscountedItems] = useState(
+    Boolean(initialData?.exclude_discounted_items)
+  );
   const [description, setDescription] = useState(initialData?.description ?? "");
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,6 +289,7 @@ export default function PromoCodeForm({ initialData }: PromoCodeFormProps) {
       expires_at: expiresAt ? new Date(`${expiresAt}T23:59:59`).toISOString() : null,
       is_active: isActive,
       show_in_banner: showInBanner,
+      exclude_discounted_items: appliesTo === "combo" ? false : excludeDiscountedItems,
       description: description.trim() || null,
     };
 
@@ -491,10 +495,30 @@ export default function PromoCodeForm({ initialData }: PromoCodeFormProps) {
               className={inputClass}
             />
             <p className="mt-1 font-body text-[11px] text-on-surface-variant/60">
-              Applies only to logged-in users.
+              Enforced by customer phone number &amp; logged-in account.
             </p>
           </div>
         </div>
+
+        {/* Exclude combos & sale items toggle */}
+        {appliesTo !== "combo" && discountType !== "free_shipping" && (
+          <label className="flex items-start gap-3 p-4 rounded-xl bg-surface-container-low border border-outline-variant/40 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={excludeDiscountedItems}
+              onChange={(e) => setExcludeDiscountedItems(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-outline-variant accent-[#9D4D6E] cursor-pointer"
+            />
+            <div>
+              <p className="font-body text-[13px] font-medium text-on-surface">
+                Exclude Combos &amp; Already-Discounted Sale Items
+              </p>
+              <p className="font-body text-[12px] text-on-surface-variant mt-0.5">
+                Prevents this promo from stacking onto combo packs or sale products (where compare price &gt; selling price).
+              </p>
+            </div>
+          </label>
+        )}
 
         {/* ── Applies To — multi-target scope picker ─────────────────── */}
         <div>

@@ -281,6 +281,7 @@ export async function POST(request: NextRequest) {
       cartItems: promoEngineItems,
       subtotal: calculatedSubtotal,
       userId,
+      customerPhone: cleanPhone,
     });
 
     if (!promoResult.valid) {

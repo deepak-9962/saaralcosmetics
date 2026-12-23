@@ -303,6 +303,8 @@ export default function CheckoutPage() {
             code: appliedPromo.code,
             cartItems: items,
             subtotal: total,
+            userId: user?.id ?? null,
+            customerPhone: formData.phone,
           }),
         });
         const promoResult = await promoRes.json();

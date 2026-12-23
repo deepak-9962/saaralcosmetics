@@ -33,11 +33,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ valid: false, reason: "Invalid request body." }, { status: 400 });
     }
 
-    const { code, cartItems, subtotal, userId } = body as {
+    const { code, cartItems, subtotal, userId, customerPhone } = body as {
       code?: unknown;
       cartItems?: unknown;
       subtotal?: unknown;
       userId?: unknown;
+      customerPhone?: unknown;
     };
 
     if (!code || typeof code !== "string" || !code.trim()) {
@@ -67,6 +68,7 @@ export async function POST(request: NextRequest) {
       cartItems: normalizedItems,
       subtotal: cartSubtotal,
       userId: typeof userId === "string" ? userId : null,
+      customerPhone: typeof customerPhone === "string" ? customerPhone : null,
     });
 
     if (!result.valid) {

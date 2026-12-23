@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import toast from "react-hot-toast";
 import Link from "next/link";
-import { listOrders, updateOrderStatus, updateOrderNotes, updateOrderPaymentStatus, subscribeToOrders } from "@/lib/supabase/data";
+import { listOrders, updateOrderStatus, bulkUpdateOrderStatus, updateOrderNotes, updateOrderPaymentStatus, subscribeToOrders } from "@/lib/supabase/data";
 import { formatDateTimeIST, formatPrice } from "@/lib/utils";
 import type { Order, OrderStatus } from "@/lib/types";
 
@@ -44,7 +44,10 @@ export default function AdminOrdersPage() {
   const [notesValue, setNotesValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
+  const [isBulkUpdating, setIsBulkUpdating] = useState(false);
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const isFirstLoad = useRef(true);
 
   useEffect(() => {
@@ -200,6 +203,81 @@ export default function AdminOrdersPage() {
     detailPanelRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     if (order.payment_status === "pending" && order.razorpay_order_id) {
       void handleSyncRazorpayPayment(order.id, true);
+    }
+  }
+
+  const selectedVisibleIds = useMemo(
+    () => filteredOrders.filter((o) => selectedOrderIds.has(o.id)).map((o) => o.id),
+    [filteredOrders, selectedOrderIds]
+  );
+
+  const allVisibleSelected =
+    filteredOrders.length > 0 && selectedVisibleIds.length === filteredOrders.length;
+  const someVisibleSelected =
+    selectedVisibleIds.length > 0 && selectedVisibleIds.length < filteredOrders.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  function toggleOrderSelection(orderId: string) {
+    setSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderId)) next.delete(orderId);
+      else next.add(orderId);
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible() {
+    setSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        filteredOrders.forEach((o) => next.delete(o.id));
+      } else {
+        filteredOrders.forEach((o) => next.add(o.id));
+      }
+      return next;
+    });
+  }
+
+  async function handleBulkUpdateStatus(nextStatus: OrderStatus) {
+    if (selectedVisibleIds.length === 0) return;
+
+    if (
+      nextStatus === "cancelled" &&
+      !window.confirm(`Cancel ${selectedVisibleIds.length} selected order${selectedVisibleIds.length === 1 ? "" : "s"}?`)
+    ) {
+      return;
+    }
+
+    setIsBulkUpdating(true);
+    setError(null);
+    const idsToUpdate = [...selectedVisibleIds];
+    const idSet = new Set(idsToUpdate);
+    try {
+      await bulkUpdateOrderStatus(idsToUpdate, nextStatus);
+      setOrders((prev) =>
+        prev.map((order) =>
+          idSet.has(order.id) ? { ...order, order_status: nextStatus } : order
+        )
+      );
+      setSelectedOrderIds((prev) => {
+        const next = new Set(prev);
+        idsToUpdate.forEach((id) => next.delete(id));
+        return next;
+      });
+      toast.success(
+        `${idsToUpdate.length} ${idsToUpdate.length === 1 ? "order" : "orders"} marked as ${nextStatus}`
+      );
+    } catch (bulkError) {
+      const msg = bulkError instanceof Error ? bulkError.message : "Failed to bulk update orders.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setIsBulkUpdating(false);
     }
   }
 
@@ -610,6 +688,72 @@ export default function AdminOrdersPage() {
           </div>
         )}
 
+        {filteredOrders.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-xl bg-surface-container-low/80 border border-outline-variant/40">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                ref={selectAllCheckboxRef}
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleSelectAllVisible}
+                disabled={isBulkUpdating}
+                aria-label={`Select all ${filteredOrders.length} visible orders`}
+                className="w-4 h-4 rounded border-outline-variant accent-[#9D4D6E] cursor-pointer"
+              />
+              <span className="font-body text-[12px] font-medium text-on-surface-variant">
+                {selectedVisibleIds.length > 0
+                  ? `${selectedVisibleIds.length} of ${filteredOrders.length} selected`
+                  : `Select all (${filteredOrders.length})`}
+              </span>
+            </label>
+
+            {selectedVisibleIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleBulkUpdateStatus("processing")}
+                  disabled={isBulkUpdating}
+                  className="px-2.5 py-1.5 rounded-lg bg-tertiary-container text-on-background font-body text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  Mark Processing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkUpdateStatus("shipped")}
+                  disabled={isBulkUpdating}
+                  className="px-2.5 py-1.5 rounded-lg bg-secondary-container text-on-secondary-container font-body text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  Mark Shipped
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkUpdateStatus("delivered")}
+                  disabled={isBulkUpdating}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#C9A74D] text-[#1A1A1A] font-body text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  Mark Delivered
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleBulkUpdateStatus("cancelled")}
+                  disabled={isBulkUpdating}
+                  className="px-2.5 py-1.5 rounded-lg border border-red-300 bg-red-50 text-red-700 font-body text-[12px] font-medium hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderIds(new Set())}
+                  disabled={isBulkUpdating}
+                  className="px-2 py-1.5 rounded-lg text-on-surface-variant hover:text-on-surface font-body text-[12px] underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-[var(--spacing-margin-mobile)] md:px-[var(--spacing-margin-desktop)] pt-5 pb-8 flex flex-col gap-4 custom-scrollbar">
@@ -617,54 +761,81 @@ export default function AdminOrdersPage() {
             <p className="font-body text-[16px] leading-[1.6] text-on-surface-variant">No orders found.</p>
           )}
 
-          {filteredOrders.map((order) => (
-            <motion.button
-              key={order.id}
-              type="button"
-              onClick={() => handleSelectOrder(order)}
-              className={`w-full text-left rounded-xl p-4 flex items-center justify-between gap-4 transition-all ${
-                selectedOrder?.id === order.id
-                  ? "bg-primary-container/10 border border-primary/20"
-                  : "bg-surface-container-lowest border border-outline-variant/50 hover:bg-surface-container-low/50"
-              }`}
-              whileHover={{ scale: 1.003 }}
-              whileTap={{ scale: 0.997 }}
-            >
-              <div className="flex items-center gap-4 min-w-0">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center font-body text-[12px] leading-[1.0] tracking-[0.1em] font-medium ${
-                    selectedOrder?.id === order.id
-                      ? "bg-primary-container text-on-primary-container"
-                      : "bg-surface-container text-on-surface-variant"
-                  }`}
-                >
-                  {order.customer_name.slice(0, 2).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <p className="font-body text-[18px] leading-[1.6] text-on-surface font-medium truncate">
-                    {order.order_number}
-                  </p>
-                  <p className="font-body text-[14px] leading-[1.6] text-on-surface-variant truncate">
-                    {order.customer_name} • {order.customer_phone}
-                  </p>
-                </div>
-              </div>
+          {filteredOrders.map((order) => {
+            const isChecked = selectedOrderIds.has(order.id);
+            const isActive = selectedOrder?.id === order.id;
 
-              <div className="flex flex-col items-end gap-2">
-                <p className="font-body text-[16px] leading-[1.6] text-on-surface">{formatPrice(order.total)}</p>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center px-2 py-1 rounded-full font-body text-[10px] leading-[1.0] tracking-[0.1em] font-medium uppercase ${getPaymentBadgeClass(order.payment_status)}`}
+            return (
+              <motion.div
+                key={order.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleSelectOrder(order)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelectOrder(order);
+                  }
+                }}
+                className={`w-full text-left rounded-xl p-4 flex items-center justify-between gap-4 transition-all cursor-pointer ${
+                  isActive
+                    ? "bg-primary-container/10 border border-primary/30"
+                    : isChecked
+                    ? "bg-primary-container/5 border border-primary/25"
+                    : "bg-surface-container-lowest border border-outline-variant/50 hover:bg-surface-container-low/50"
+                }`}
+                whileHover={{ scale: 1.003 }}
+                whileTap={{ scale: 0.997 }}
+              >
+                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div
+                    className="flex items-center justify-center shrink-0"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    {order.payment_status}
-                  </span>
-                  <span className="inline-flex items-center px-2 py-1 rounded-full bg-primary-container text-on-primary-container font-body text-[10px] leading-[1.0] tracking-[0.1em] font-medium uppercase">
-                    {order.order_status}
-                  </span>
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleOrderSelection(order.id)}
+                      disabled={isBulkUpdating}
+                      aria-label={`Select order ${order.order_number}`}
+                      className="w-4 h-4 rounded border-outline-variant accent-[#9D4D6E] cursor-pointer"
+                    />
+                  </div>
+                  <div
+                    className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 font-body text-[12px] leading-[1.0] tracking-[0.1em] font-medium ${
+                      isActive
+                        ? "bg-primary-container text-on-primary-container"
+                        : "bg-surface-container text-on-surface-variant"
+                    }`}
+                  >
+                    {order.customer_name.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-body text-[18px] leading-[1.6] text-on-surface font-medium truncate">
+                      {order.order_number}
+                    </p>
+                    <p className="font-body text-[14px] leading-[1.6] text-on-surface-variant truncate">
+                      {order.customer_name} • {order.customer_phone}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            </motion.button>
-          ))}
+
+                <div className="flex flex-col items-end gap-2 shrink-0">
+                  <p className="font-body text-[16px] leading-[1.6] text-on-surface">{formatPrice(order.total)}</p>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center px-2 py-1 rounded-full font-body text-[10px] leading-[1.0] tracking-[0.1em] font-medium uppercase ${getPaymentBadgeClass(order.payment_status)}`}
+                    >
+                      {order.payment_status}
+                    </span>
+                    <span className="inline-flex items-center px-2 py-1 rounded-full bg-primary-container text-on-primary-container font-body text-[10px] leading-[1.0] tracking-[0.1em] font-medium uppercase">
+                      {order.order_status}
+                    </span>
+                  </div>
+                </div>
+              </motion.div>
+            );
+          })}
         </div>
       </div>
 

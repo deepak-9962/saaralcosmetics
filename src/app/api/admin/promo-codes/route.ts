@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
       expires_at,
       is_active,
       show_in_banner,
+      exclude_discounted_items,
       description,
     } = body as Record<string, unknown>;
 
@@ -108,14 +109,30 @@ export async function POST(request: NextRequest) {
       expires_at: expires_at ? String(expires_at) : null,
       is_active: is_active !== false,
       show_in_banner: show_in_banner === true,
+      exclude_discounted_items: exclude_discounted_items === true,
       description: description ? String(description) : null,
     };
 
-    const { data, error } = await (supabase as any)
+    let { data, error } = await (supabase as any)
       .from("promo_codes")
       .insert(payload)
       .select("*")
       .single();
+
+    if (
+      error &&
+      (error.code === "42703" || error.code === "PGRST204") &&
+      String(error.message || "").includes("exclude_discounted_items")
+    ) {
+      const { exclude_discounted_items: _omitted, ...legacyPayload } = payload;
+      const retry = await (supabase as any)
+        .from("promo_codes")
+        .insert(legacyPayload)
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       if (error.code === "23505") {

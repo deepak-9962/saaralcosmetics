@@ -277,6 +277,7 @@ export interface PromoCode {
   expires_at: string | null;
   is_active: boolean;
   show_in_banner: boolean;
+  exclude_discounted_items?: boolean;
   description: string | null;
   created_at: string;
   updated_at: string;

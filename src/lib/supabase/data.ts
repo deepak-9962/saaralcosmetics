@@ -786,6 +786,17 @@ export async function updateOrderStatus(orderId: string, status: Order["order_st
   if (error) throw new Error(error.message);
 }
 
+export async function bulkUpdateOrderStatus(orderIds: string[], status: Order["order_status"]): Promise<void> {
+  if (orderIds.length === 0) return;
+  const supabase = getSupabaseBrowserClient() as any;
+  const { error } = await supabase
+    .from("orders")
+    .update({ order_status: status } as any)
+    .in("id", orderIds);
+
+  if (error) throw new Error(error.message);
+}
+
 export async function updateOrderPaymentStatus(
   orderId: string,
   status: Order["payment_status"]

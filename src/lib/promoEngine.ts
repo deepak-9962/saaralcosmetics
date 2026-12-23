@@ -5,6 +5,7 @@ export interface PromoCartItemMeta {
   productId: string;
   quantity: number;
   price: number;
+  compare_price?: number | null;
   category?: string | null;
   category_id?: string | null;
   is_combo?: boolean;
@@ -15,6 +16,7 @@ export interface PromoValidationInput {
   cartItems: PromoCartItemMeta[];
   subtotal: number;
   userId?: string | null;
+  customerPhone?: string | null;
 }
 
 export interface PromoValidationSuccess {
@@ -51,6 +53,7 @@ export function computeQualifyingSubtotal(
     applies_to: string;
     applies_to_id?: string | null;
     applies_to_ids?: string[] | null;
+    exclude_discounted_items?: boolean;
   },
   cartItems: PromoCartItemMeta[],
   cartSubtotal: number
@@ -63,8 +66,23 @@ export function computeQualifyingSubtotal(
   }
   const targetIds = rawIds.filter(Boolean);
 
+  const excludeDiscounted = Boolean(promo.exclude_discounted_items);
+  const eligibleItems = excludeDiscounted
+    ? cartItems.filter((item) => {
+        if (item.is_combo) return false;
+        if (item.compare_price != null && Number(item.compare_price) > Number(item.price)) {
+          return false;
+        }
+        return true;
+      })
+    : cartItems;
+
   // 1. All Products
   if (promo.applies_to === "all") {
+    if (excludeDiscounted) {
+      const total = eligibleItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      return total > 0 ? total : null;
+    }
     return cartSubtotal > 0 ? cartSubtotal : null;
   }
 
@@ -75,7 +93,7 @@ export function computeQualifyingSubtotal(
       return null;
     }
 
-    const qualifying = cartItems.filter((item) => {
+    const qualifying = eligibleItems.filter((item) => {
       // Combos never qualify under a category rule unless 'combos' is explicitly selected
       if (item.is_combo) {
         return targetIds.includes("combos");
@@ -97,7 +115,7 @@ export function computeQualifyingSubtotal(
     }
 
     // Only explicitly selected products qualify; combos and other products are excluded
-    const qualifying = cartItems.filter(
+    const qualifying = eligibleItems.filter(
       (item) => !item.is_combo && targetIds.includes(item.productId)
     );
     const total = qualifying.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -107,7 +125,7 @@ export function computeQualifyingSubtotal(
   // 4. Selected Combos
   if (promo.applies_to === "combo") {
     // Regular products NEVER qualify under combo targeting
-    const qualifying = cartItems.filter((item) => {
+    const qualifying = eligibleItems.filter((item) => {
       if (!item.is_combo) return false;
       if (targetIds.length > 0) {
         return targetIds.includes(item.productId);
@@ -134,7 +152,7 @@ export async function validatePromoCode(
   supabase: SupabaseClient | any,
   input: PromoValidationInput
 ): Promise<PromoValidationOutput> {
-  const { code, cartItems, subtotal, userId } = input;
+  const { code, cartItems, subtotal, userId, customerPhone } = input;
 
   if (!code || typeof code !== "string" || !code.trim()) {
     return { valid: false, reason: "No promo code provided." };
@@ -172,15 +190,49 @@ export async function validatePromoCode(
     return { valid: false, reason: "This promo code has reached its maximum usage limit." };
   }
 
-  // 5. Per-user usage limit check (for logged-in users)
-  if (promo.usage_limit_per_user !== null && userId) {
-    const { count, error: countErr } = await (supabase as any)
-      .from("promo_code_redemptions")
-      .select("id", { count: "exact", head: true })
-      .eq("promo_code_id", promo.id)
-      .eq("user_id", userId);
+  // 5. Per-customer usage limit check (enforced by customer_phone AND user_id so guest checkouts cannot bypass)
+  if (promo.usage_limit_per_user !== null) {
+    let redemptionCountByUser = 0;
+    if (userId) {
+      const { count, error: countErr } = await (supabase as any)
+        .from("promo_code_redemptions")
+        .select("id", { count: "exact", head: true })
+        .eq("promo_code_id", promo.id)
+        .eq("user_id", userId);
+      if (!countErr && typeof count === "number") {
+        redemptionCountByUser = count;
+      }
+    }
 
-    if (!countErr && (count ?? 0) >= promo.usage_limit_per_user) {
+    let paidOrdersCount = 0;
+    const rawPhone = (customerPhone ?? "").trim();
+    const digits = rawPhone.replace(/\D/g, "");
+    const phone10 = digits.length >= 10 ? digits.slice(-10) : digits;
+
+    if (phone10.length >= 10 || userId) {
+      let ordersQuery = (supabase as any)
+        .from("orders")
+        .select("id", { count: "exact", head: true })
+        .eq("promo_code_snapshot", cleanCode)
+        .eq("payment_status", "paid")
+        .neq("order_status", "cancelled");
+
+      if (phone10.length >= 10 && userId) {
+        ordersQuery = ordersQuery.or(`customer_phone.ilike.%${phone10},user_id.eq.${userId}`);
+      } else if (phone10.length >= 10) {
+        ordersQuery = ordersQuery.ilike("customer_phone", `%${phone10}`);
+      } else if (userId) {
+        ordersQuery = ordersQuery.eq("user_id", userId);
+      }
+
+      const { count: orderCount, error: orderCountErr } = await ordersQuery;
+      if (!orderCountErr && typeof orderCount === "number") {
+        paidOrdersCount = orderCount;
+      }
+    }
+
+    const effectiveUsage = Math.max(redemptionCountByUser, paidOrdersCount);
+    if (effectiveUsage >= promo.usage_limit_per_user) {
       return {
         valid: false,
         reason: `You have already used this code the maximum allowed number of times (${promo.usage_limit_per_user}×).`,
@@ -199,16 +251,16 @@ export async function validatePromoCode(
   }
 
   // 7. Authoritative DB metadata enrichment for cart items
-  // Never trust client-provided category, category_id, or is_combo flags!
+  // Never trust client-provided category, category_id, compare_price, or is_combo flags!
   let enrichedCartItems = cartItems;
-  if (promo.applies_to !== "all" && cartItems.length > 0) {
+  if ((promo.applies_to !== "all" || promo.exclude_discounted_items) && cartItems.length > 0) {
     try {
       const productIds = Array.from(new Set(cartItems.map((i) => i.productId).filter(Boolean)));
       if (productIds.length > 0) {
         const [productsRes, combosRes] = await Promise.all([
           supabase
             .from("products")
-            .select("id, name, slug, category, category_id, price")
+            .select("id, name, slug, category, category_id, price, compare_price")
             .in("id", productIds),
           supabase
             .from("combos")
@@ -223,6 +275,7 @@ export async function validatePromoCode(
             category_id: p.category_id,
             is_combo: p.category === "combos" || p.slug?.includes("combo"),
             price: Number(p.price),
+            compare_price: p.compare_price != null ? Number(p.compare_price) : null,
           });
         });
 
@@ -232,6 +285,7 @@ export async function validatePromoCode(
             category_id: null,
             is_combo: true,
             price: Number(c.price),
+            compare_price: null,
           });
         });
 
@@ -241,6 +295,7 @@ export async function validatePromoCode(
             productId: item.productId,
             quantity: item.quantity,
             price: meta?.price ?? item.price,
+            compare_price: meta ? meta.compare_price : (item.compare_price ?? null),
             category: meta ? meta.category : (item.category ?? null),
             category_id: meta ? meta.category_id : (item.category_id ?? null),
             is_combo: meta ? meta.is_combo : Boolean(item.is_combo),
@@ -252,9 +307,15 @@ export async function validatePromoCode(
     }
   }
 
-  // 8. Qualifying items subtotal based on applies_to
+  // 8. Qualifying items subtotal based on applies_to & exclude_discounted_items
   const qualifyingSubtotal = computeQualifyingSubtotal(promo, enrichedCartItems, subtotal);
   if (qualifyingSubtotal === null || qualifyingSubtotal <= 0) {
+    if (promo.exclude_discounted_items && promo.applies_to === "all") {
+      return {
+        valid: false,
+        reason: "This promo code cannot be applied to combos or already-discounted sale items.",
+      };
+    }
     const scopeLabel =
       promo.applies_to === "product"
         ? "specific products"
@@ -265,7 +326,9 @@ export async function validatePromoCode(
         : "qualifying products";
     return {
       valid: false,
-      reason: `This promo code only applies to ${scopeLabel} not currently in your cart.`,
+      reason: promo.exclude_discounted_items
+        ? `This promo code only applies to full-price ${scopeLabel} not currently in your cart.`
+        : `This promo code only applies to ${scopeLabel} not currently in your cart.`,
     };
   }
 
